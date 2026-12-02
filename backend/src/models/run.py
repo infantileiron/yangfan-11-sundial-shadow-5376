@@ -20,6 +20,7 @@ class Run(Base):
     error: Mapped[str | None] = mapped_column(Text)
     lease: Mapped[str | None] = mapped_column(String(36))
     attempts: Mapped[int] = mapped_column(default=0)
+    withdrawn_trials: Mapped[list] = mapped_column(JSON, default=list)
     started_at: Mapped[datetime | None]
     finished_at: Mapped[datetime | None]
     created_at: Mapped[datetime] = mapped_column(default=utcnow)

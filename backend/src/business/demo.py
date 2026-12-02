@@ -29,8 +29,9 @@ def demo_rows():
     return rows
 
 
-def sample(sample_id, split, minute, azimuth, pitch, reference):
+def sample(sample_id, split, minute, azimuth, pitch, reference, trial_no="YC-T01", record_role="原测"):
     return {
-        "sample_id": sample_id, "split": split, "minute": minute, "azimuth_deg": azimuth,
+        "sample_id": sample_id, "split": split, "trial_no": trial_no, "record_role": record_role,
+        "minute": minute, "azimuth_deg": azimuth,
         "pitch_deg": pitch, "reference_deg": reference,
     }

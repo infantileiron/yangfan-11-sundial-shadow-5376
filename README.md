@@ -21,16 +21,38 @@
 
 以 sin(2πm/1440)、cos(2πm/1440) 编码模拟分钟；同时以正弦和余弦编码转台方位角，并拼接灯臂俯仰。以参考角至刻度角的最短有符号差为目标，训练集拟合标准化及固定正则系数的岭回归。独立留出报告原始分钟/角度基线及周期模型的修正量 MAE。修正角归一至 [0,360)，跨正北两侧保持连续。
 
-种子文件名为 `曜尺_三舱影线转台校订_2026-11-25.csv`。CSV 按下表顺序提供字段，最多 5,000 行。样本编号在同一数据版本内唯一。服务用规范化行内容的 SHA-256 对导入去重并保留实际计算所用的输入版本。
+种子文件名为 `曜尺_三舱影线转台校订_2026-11-25.csv`。CSV 按下表顺序提供字段，最多 5,000 行。样本编号配合测次号与记录类别在同一数据版本内唯一：同测点号允许同时存在原测与复测记录。服务用规范化行内容的 SHA-256 对导入去重并保留实际计算所用的输入版本。
 
 | 列 | 用途 | 类型 | 范围或选项 |
 |---|---|---|---|
 | `sample_id` | 影线测点 | text | 见业务口径 |
 | `split` | 测次 | text | `标定`、`留出`、`待放样` |
+| `trial_no` | 测次号（夹具趟次） | text | 可选；留空表示历史无趟次读数 |
+| `record_role` | 记录类别 | text | 可选，`原测`、`复测` |
 | `minute` | 模拟分钟 | number | 0 至 1439 |
 | `azimuth_deg` | 转台刻度角（°） | number | 0 至 360 |
 | `pitch_deg` | 灯臂俯仰（°） | number | -8 至 8 |
 | `reference_deg` | 参考方位角（°） | number | 0 至 360 |
+
+`trial_no`、`record_role` 为新增可选列：不含这两列的历史 CSV 仍按原顺序导入，留空字段按空值处理。
+
+## 按测次撤回（错夹具趟次处置）
+
+装调组发现某趟标定用错夹具时，按测次号登记撤回（`POST /api/recalls`，分析员发起）。撤回口径：
+
+- 撤回测次中的**原测**读数一律不参与拟合，即使读数在撤回登记之后才晚到导入；
+- 同测点号的**复测**记录照常参与，不受撤回影响；
+- 没有测次号的历史读数无法归属趟次，保持原样。
+
+撤回会自动驱动受影响的计算单重新拟合，规则如下：
+
+- 引用了该趟读数、且**尚未签审**的计算单（排队中、运行中、已成功或已失败）统一重置回队列，按剔除后的最新口径重新拟合；正在运行的单在结果落库前检测到口径变化会回到队列，不会写出旧口径结果；
+- 已经签审（签发或暂缓）的计算单与已下载的放样清单保留原样，不重新拟合；
+- 与该趟无关的计算单照常办理；
+- 撤回后若标定数量或四时段/四象限覆盖不足，重新拟合会失败并提示「暂缓放样」，该单无法签发放样，需补齐复测后重新提交；
+- 撤回按测次号幂等：重复登记（含中断后重试）返回首次记录、不重复登记，也不会重复重置计算单。
+
+每次撤回在审计中留下 `recall_registered`（撤回登记）与 `run_recalled`（计算单重置）事件；计算单视图的 `withdrawn_trials` 字段记录本单拟合时实际剔除的测次号。
 
 计算参数为 **返校阈值（°）**，取值 0.2 至 10，默认 2.5。在 `POST /api/runs` 的 JSON 中使用 `parameter` 字段传入。
 
@@ -76,6 +98,7 @@ API 使用 `http://127.0.0.1:19450`，接口定义为 `/openapi.json`。数据�
 | 取结果 | `GET /api/runs/{run_id}` | 等待 `succeeded` 或 `failed`，完成后附加 `/csv` 下载结果 |
 | 查业务交接建议 | `GET /api/domain/shadow-stencil/{run_id}` | 返回项目专用的工位、样本或处置摘要 |
 | 签审 | `POST /api/runs/{run_id}/review` | JSON 包含 `decision`、`samples`、`note` |
+| 按测次撤回 | `POST /api/recalls` | JSON 包含 `trial_no`、`reason`；首次 201，重复撤回 200 且 `created=false`。`GET /api/recalls` 查看登记 |
 | 下载交接单 | `GET /api/runs/{run_id}/handoff.csv` | 签发后可下载，包含选中样本与交接记录 |
 | 查审计 | `GET /api/audit` | 最近 100 条业务变更 |
 
@@ -97,6 +120,7 @@ curl -fsS "$API/api/datasets" -H "Authorization: Bearer $TOKEN"
 - `backend/migrations/bootstrap.py` 初始化数据库表。修改代码后可执行 `docker compose up -d --build --wait` 重新装载。
 - 本地开发可以先用 Compose 单独启动 `db` 和 `redis`，再在 `backend` 中按 `requirements.txt` 安装 Python 3.11 依赖。通过 `DATABASE_URL`、`REDIS_URL`、`JWT_SECRET`、`JWT_ISSUER` 和可写的 `ARTIFACTS_DIR` 配置进程，运行 `uvicorn src.main:app --port 8000` 与 `python -m src.worker`。开发机的 Redis 可使用本地实例或为容器配置临时回环端口。
 - `docker compose down` 停止本项目服务并保留数据卷。需要清空模拟数据时手动执行 `docker compose down -v --remove-orphans`。
+- 后端测试使用内存 SQLite 与模拟 Redis，无需外部服务：在 `backend` 目录执行 `pip install -r requirements-dev.txt` 后运行 `python -m pytest`。覆盖撤回过滤、计算单重置、覆盖不足暂缓、已签发单保留、幂等登记与 HTTP 全链路。
 - 业务示例均为模拟数据。模型输出供交接与现场复核。项目授权沿用工作区及交付方约定。
 
 [验收记录](../../test-artifacts/yangfan-11-sundial-shadow/TESTING.md)

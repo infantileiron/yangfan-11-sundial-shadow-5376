@@ -7,10 +7,21 @@ import math
 
 def parse_csv(contents, columns):
     keys = [field["key"] for field in columns]
+    optional = {field["key"] for field in columns if field.get("optional")}
     try:
         reader = csv.DictReader(io.StringIO(contents.lstrip("\ufeff"), newline=""), strict=True)
         if reader.fieldnames != keys:
-            raise ValueError(f"CSV 表头应按此顺序填写：{', '.join(keys)}")
+            fieldnames = reader.fieldnames or []
+            missing = [key for key in keys if key not in fieldnames]
+            # 兼容历史表头：仅允许缺少新增的可选列，且剩余列保持规范顺序。
+            legacy_ok = (
+                fieldnames
+                and not any(key not in keys for key in fieldnames)
+                and fieldnames == [key for key in keys if key not in missing]
+                and set(missing) <= optional
+            )
+            if not legacy_ok:
+                raise ValueError(f"CSV 表头应按此顺序填写：{', '.join(keys)}")
         rows = []
         seen = set()
         for line, record in enumerate(reader, start=2):
@@ -18,11 +29,21 @@ def parse_csv(contents, columns):
                 raise ValueError("每份数据最多 5,000 条。")
             if None in record or None in record.values():
                 raise ValueError(f"第 {line} 行列数与表头不符。")
-            converted = {field["key"]: coerce(record[field["key"]].strip(), field, line) for field in columns}
-            sample = converted["sample_id"]
-            if sample in seen:
-                raise ValueError(f"第 {line} 行样本编号重复：{sample}")
-            seen.add(sample)
+            converted = {
+                field["key"]: coerce(record.get(field["key"], "").strip(), field, line)
+                for field in columns
+            }
+            # 同测点号允许出现原测与复测（不同测次/记录类别），完全重复仍拒绝。
+            identity = (
+                converted["sample_id"],
+                converted.get("trial_no") or "",
+                converted.get("record_role") or "",
+            )
+            if identity in seen:
+                raise ValueError(
+                    f"第 {line} 行记录重复：测点 {identity[0]} 在同一测次/记录类别下已存在。"
+                )
+            seen.add(identity)
             rows.append(converted)
     except csv.Error as exc:
         raise ValueError(f"CSV 格式错误：{exc}") from exc

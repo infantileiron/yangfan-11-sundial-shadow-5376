@@ -25,6 +25,8 @@
   "columns": [
     {"key":"sample_id","label":"影线测点","type":"text"},
     {"key":"split","label":"测次","type":"text","choices":["标定","留出","待放样"]},
+    {"key":"trial_no","label":"测次号（夹具趟次）","type":"text","optional":true},
+    {"key":"record_role","label":"记录类别","type":"text","optional":true,"choices":["原测","复测"]},
     {"key":"minute","label":"模拟分钟","type":"number","min":0,"max":1439},
     {"key":"azimuth_deg","label":"转台刻度角（°）","type":"number","min":0,"max":360},
     {"key":"pitch_deg","label":"灯臂俯仰（°）","type":"number","min":-8,"max":8},

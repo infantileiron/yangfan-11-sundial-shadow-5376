@@ -19,12 +19,21 @@ def run_view(run, include_result=False):
     item = {
         "id": run.id, "dataset_id": run.dataset_id, "label": run.label, "parameter": run.parameter,
         "status": run.status, "error": run.error, "actor": run.actor,
+        "withdrawn_trials": run.withdrawn_trials or [],
         "created_at": utc(run.created_at), "started_at": utc(run.started_at),
         "finished_at": utc(run.finished_at),
     }
     if include_result:
         item["result"] = run.result
     return item
+
+
+def recall_view(recall):
+    return {
+        "id": recall.id, "trial_no": recall.trial_no, "reason": recall.reason,
+        "actor": recall.actor, "affected_runs": recall.affected_runs or [],
+        "created_at": utc(recall.created_at),
+    }
 
 
 def review_view(review):

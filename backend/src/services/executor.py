@@ -12,6 +12,7 @@ from src.constants.workflow import Stage
 from src.models.base import new_id, utcnow
 from src.models.dataset import Dataset
 from src.models.run import Run
+from src.services import recalls
 from src.services.audit import record
 from src.services.exports import result_keys
 from src.utils.csv_data import render_csv
@@ -43,7 +44,9 @@ def claim():
         run.started_at = utcnow()
         run.attempts += 1
         dataset = db.get(Dataset, run.dataset_id)
-        return run.id, run.lease, run.parameter, dataset.rows
+        withdrawn = recalls.withdrawn_trial_nos(db)
+        run.withdrawn_trials = withdrawn
+        return run.id, run.lease, run.parameter, recalls.active_rows(dataset.rows, withdrawn)
 
 
 def verify_result(result):
@@ -74,18 +77,38 @@ def execute(job):
         temporary.write_text("\ufeff" + render_csv(result["rows"], result_keys(), protect=True), encoding="utf-8")
         temporary.replace(path)
     except ValueError as exc:
-        error = str(exc)
+        message = str(exc)
+        if "覆盖" in message or "至少需要" in message:
+            message = f"{message} 撤回后标定覆盖不足，本单暂缓放样，请补齐复测后重新提交。"
+        error = message
     except Exception:
         log.exception("Run %s failed", run_id)
         error = "计算或导出失败。请检查输入并重新提交。"
     if error:
         result = None
-    stage = Stage.FAILED.value if error else Stage.SUCCEEDED.value
     with Session.begin() as db:
-        change = db.execute(update(Run).where(Run.id == run_id, Run.lease == lease, Run.status == Stage.RUNNING.value).values(
-            status=stage, result=result, artifact=artifact if not error else None, error=error, finished_at=utcnow(),
-        ))
-        if change.rowcount:
-            record(db, "worker", f"run_{stage}", run_id)
-    if artifact and (error or not change.rowcount):
+        run = db.get(Run, run_id)
+        latest_trials = recalls.withdrawn_trial_nos(db)
+        lease_lost = run is None or run.lease != lease or run.status != Stage.RUNNING.value
+        if not lease_lost and set(latest_trials) != set(run.withdrawn_trials or []):
+            # 拟合期间又有新测次撤回，结果口径已过期：回到队列按最新口径重新拟合。
+            run.status = Stage.QUEUED.value
+            run.result = None
+            run.error = None
+            run.artifact = None
+            run.lease = None
+            run.attempts = 0
+            run.started_at = None
+            run.finished_at = None
+            run.withdrawn_trials = latest_trials
+            record(db, "worker", "run_recalled", run.id)
+            stage, rowcount = Stage.QUEUED.value, 1
+        else:
+            stage = Stage.FAILED.value if error else Stage.SUCCEEDED.value
+            rowcount = db.execute(update(Run).where(Run.id == run_id, Run.lease == lease, Run.status == Stage.RUNNING.value).values(
+                status=stage, result=result, artifact=artifact if not error else None, error=error, finished_at=utcnow(),
+            )).rowcount
+            if rowcount:
+                record(db, "worker", f"run_{stage}", run_id)
+    if artifact and (error or not rowcount or stage == Stage.QUEUED.value):
         (ARTIFACTS / artifact).unlink(missing_ok=True)
